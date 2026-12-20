@@ -101,7 +101,7 @@ func validateBrowserExecutable(path, source string) (string, error) {
 	if path == "." {
 		return "", fmt.Errorf("%s Chromium executable path is empty", source)
 	}
-	info, err := os.Stat(path)
+	info, err := os.Stat(path) // #nosec G703 -- the path is the configured Chromium executable, checked before launch.
 	if err != nil {
 		return "", fmt.Errorf("%s Chromium executable %q: %w", source, path, err)
 	}

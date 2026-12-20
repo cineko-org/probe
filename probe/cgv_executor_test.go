@@ -123,7 +123,7 @@ func TestCGVExecutorScheduleSessionReusesOneBrowser(t *testing.T) {
 	}
 }
 
-func TestCGVExecutorScheduleSessionUsesOneDateShard(t *testing.T) {
+func TestCGVExecutorScheduleSessionRunsWeekdayCycle(t *testing.T) {
 	t.Parallel()
 	browser := &fakeScheduleBrowser{captures: []cgv.ScheduleCapture{{TargetDate: "2026-08-29", Complete: true}}}
 	executor := &CGVExecutor{
@@ -135,12 +135,23 @@ func TestCGVExecutorScheduleSessionUsesOneDateShard(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close()
-	captures, err := session.CaptureWeekdayShard(context.Background(), testAssignmentTask(), []int32{5, 6}, 7)
-	if err != nil || len(captures) != 1 {
-		t.Fatalf("captures = %+v, error = %v", captures, err)
+	published := 0
+	selectDates := func(dates []string) []string { return dates }
+	captures, err := session.CaptureWeekdayCycle(context.Background(), testAssignmentTask(), []int32{5, 6}, ScheduleCycle{
+		Window: time.Minute, MovieNo: "00001234", SelectDates: selectDates,
+		Publish: func(*observationpb.Capture) error { published++; return nil },
+	})
+	if err != nil || len(captures) != 1 || published != 1 {
+		t.Fatalf("captures = %+v, published = %d, error = %v", captures, published, err)
 	}
-	if browser.shard != 7 || len(browser.weekdays) != 2 || browser.weekdays[0] != time.Friday || browser.weekdays[1] != time.Saturday {
-		t.Fatalf("shard/weekdays = %d/%v", browser.shard, browser.weekdays)
+	if len(browser.weekdays) != 2 || browser.weekdays[0] != time.Friday || browser.weekdays[1] != time.Saturday {
+		t.Fatalf("weekdays = %v", browser.weekdays)
+	}
+	if browser.cycle.Window != time.Minute || browser.cycle.MovieNo != "00001234" || browser.cycle.SelectDates == nil {
+		t.Fatalf("cycle = %+v", browser.cycle)
+	}
+	if _, err := session.CaptureWeekdayCycle(context.Background(), testAssignmentTask(), []int32{5}, ScheduleCycle{}); err == nil {
+		t.Fatal("cycle without publisher was accepted")
 	}
 }
 
@@ -386,20 +397,25 @@ type fakeScheduleBrowser struct {
 	captures []cgv.ScheduleCapture
 	catalog  cgv.CatalogCapture
 	weekdays []time.Weekday
-	shard    int
+	cycle    cgv.ScheduleCycle
 	err      error
 	closed   bool
 }
 
-func (browser *fakeScheduleBrowser) CaptureScheduleWeekdayShard(
+func (browser *fakeScheduleBrowser) CaptureScheduleWeekdayCycle(
 	_ context.Context,
 	_ cgv.ScheduleTheater,
 	weekdays []time.Weekday,
-	shard int,
-) ([]cgv.ScheduleCapture, error) {
+	cycle cgv.ScheduleCycle,
+) error {
 	browser.weekdays = append([]time.Weekday(nil), weekdays...)
-	browser.shard = shard
-	return browser.captures, browser.err
+	browser.cycle = cycle
+	for _, capture := range browser.captures {
+		if err := cycle.Publish(capture); err != nil {
+			return err
+		}
+	}
+	return browser.err
 }
 
 func (browser *fakeScheduleBrowser) CaptureSchedules(

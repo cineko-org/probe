@@ -338,3 +338,34 @@ func TestNewStoreRemovesOnlyStaleIncompleteStagingFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreSessionStatisticsCountsUnpersistedCompletions(t *testing.T) {
+	store, err := NewStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, exchange := range []Exchange{
+		{Transport: "chromium", Outcome: "succeeded", Request: Request{Method: "GET", URL: "https://cgv.co.kr/api"}, Response: &Response{Status: 200}},
+		{Transport: "chromium", Outcome: "canceled", Request: Request{Method: "GET", URL: "https://api.cgv.co.kr/api"}, Response: &Response{Status: 200}},
+		{Transport: "chromium", Outcome: "canceled", Request: Request{Method: "GET", URL: "https://cgv.co.kr/poster"}},
+		{Transport: "chromium", Outcome: "blocked", Request: Request{Method: "GET", URL: "https://cdn.cgv.co.kr/poster"}},
+		{Transport: "chromium", Outcome: "failed", Request: Request{Method: "GET", URL: "https://cgv.co.kr/api"}, Response: &Response{Status: 429}},
+		{Transport: "http", Outcome: "failed", Request: Request{Method: "GET", URL: "https://example.test/api"}, Response: &Response{Status: 429}},
+		{Transport: "chromium", Outcome: "succeeded", Request: Request{Method: "GET", URL: "https://notcgv.co.kr/api"}, Response: &Response{Status: 200}},
+	} {
+		if _, err := store.Save(context.Background(), Record{Exchange: exchange}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statistics := store.SessionStatistics()
+	want := Statistics{Captured: 7, ProviderSent: 3, Blocked: 1, Canceled: 2, Failed: 2, Status429: 1}
+	if statistics != want {
+		t.Fatalf("statistics = %+v, want %+v", statistics, want)
+	}
+	if err := store.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if statistics := store.SessionStatistics(); statistics != (Statistics{}) {
+		t.Fatalf("clear kept statistics: %+v", statistics)
+	}
+}

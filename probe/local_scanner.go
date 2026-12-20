@@ -13,6 +13,7 @@ import (
 	commonpb "github.com/cineko-org/contracts/v3/gen/go/cineko/common"
 	observationpb "github.com/cineko-org/contracts/v3/gen/go/cineko/observation"
 	seatmappb "github.com/cineko-org/contracts/v3/gen/go/cineko/seatmap"
+	"github.com/cineko-org/probe/v2/internal/egress"
 	"github.com/cineko-org/probe/v2/internal/provider/cgv"
 	cgvbrowser "github.com/cineko-org/probe/v2/internal/provider/cgv/browser"
 	"github.com/cineko-org/probe/v2/networkcapture"
@@ -21,16 +22,27 @@ import (
 // LocalScanner is the in-process scanner owned by Client. It performs anonymous
 // catalog, schedule, and seat-map reads without any remote coordination.
 type LocalScanner struct {
-	factory  *cgvbrowser.Factory
-	executor *CGVExecutor
-	logger   *slog.Logger
+	settingsMu     sync.Mutex
+	egressPath     string
+	networkCapture *networkcapture.Store
+	factory        *cgvbrowser.Factory
+	executor       *CGVExecutor
+	logger         *slog.Logger
 
 	scheduleContext context.Context
 	cancelSchedule  context.CancelFunc
 	scheduleMu      sync.Mutex
 	scheduleSession *ScheduleSession
-	closed          bool
+	// scheduleOpened is when scheduleSession was opened.
+	scheduleOpened time.Time
+	closed         bool
 }
+
+// scheduleSessionMaxAge bounds how long one schedule browser serves. Its
+// booking page stays open for every in-page schedule request, and its
+// renderer and Playwright driver grow with them by about 20 MB a minute at a
+// 30-second cycle, so a fresh browser replaces it before memory runs out.
+const scheduleSessionMaxAge = 20 * time.Minute
 
 // ErrProviderThrottled lets the embedding Client suppress duplicate operation
 // failures after the browser-level rate-limit event has already recorded the
@@ -38,18 +50,33 @@ type LocalScanner struct {
 var ErrProviderThrottled = cgv.ErrProviderThrottled
 
 type LocalScannerConfig struct {
-	DataDir        string
-	Logger         *slog.Logger
-	NetworkCapture *networkcapture.Store
+	EgressConfigPath string
+	DataDir          string
+	Logger           *slog.Logger
+	NetworkCapture   *networkcapture.Store
 }
 
 func NewLocalScanner(config LocalScannerConfig) (*LocalScanner, error) {
 	if strings.TrimSpace(config.DataDir) == "" {
 		return nil, errors.New("local scanner data directory is required")
 	}
-	factory, err := cgvbrowser.NewFromEnvironmentWithLogger(filepath.Clean(config.DataDir), config.Logger, config.NetworkCapture)
+	egressConfig, err := egress.LocalScanConfig(config.EgressConfigPath)
 	if err != nil {
-		return nil, err
+		// Keep settings accessible for repair, without allowing direct scanning.
+		if config.Logger != nil {
+			config.Logger.Warn("Scanner settings require repair", "event", "scanner.settings.invalid", "error", err.Error())
+		}
+		egressConfig = egress.Config{RequireProxy: true}
+	}
+	factory, err := cgvbrowser.NewWithEgressConfig(filepath.Clean(config.DataDir), config.Logger, egressConfig, config.NetworkCapture)
+	if err != nil {
+		if config.Logger != nil {
+			config.Logger.Warn("Scanner settings require repair", "event", "scanner.settings.invalid", "error", err.Error())
+		}
+		factory, err = cgvbrowser.NewWithEgressConfig(filepath.Clean(config.DataDir), config.Logger, egress.Config{RequireProxy: true}, config.NetworkCapture)
+		if err != nil {
+			return nil, err
+		}
 	}
 	executor, err := NewCGVExecutor(factory)
 	if err != nil {
@@ -58,6 +85,7 @@ func NewLocalScanner(config LocalScannerConfig) (*LocalScanner, error) {
 	}
 	scheduleContext, cancelSchedule := context.WithCancel(context.Background())
 	return &LocalScanner{
+		egressPath: config.EgressConfigPath, networkCapture: config.NetworkCapture,
 		factory: factory, executor: executor, logger: config.Logger,
 		scheduleContext: scheduleContext, cancelSchedule: cancelSchedule,
 	}, nil
@@ -120,20 +148,20 @@ func (scanner *LocalScanner) CaptureScheduleWeekdays(
 	return scanner.captureSchedules(ctx, theater, weekdays, nil)
 }
 
-func (scanner *LocalScanner) CaptureScheduleWeekdayShard(
+func (scanner *LocalScanner) CaptureScheduleWeekdayCycle(
 	ctx context.Context,
 	theater *catalogpb.Theater,
 	weekdays []int32,
-	shard int,
+	cycle ScheduleCycle,
 ) ([]*observationpb.Capture, error) {
-	return scanner.captureSchedules(ctx, theater, weekdays, &shard)
+	return scanner.captureSchedules(ctx, theater, weekdays, &cycle)
 }
 
 func (scanner *LocalScanner) captureSchedules(
 	ctx context.Context,
 	theater *catalogpb.Theater,
 	weekdays []int32,
-	shard *int,
+	cycle *ScheduleCycle,
 ) ([]*observationpb.Capture, error) {
 	if scanner == nil || scanner.executor == nil {
 		return nil, errors.New("local scanner is closed")
@@ -150,6 +178,7 @@ func (scanner *LocalScanner) captureSchedules(
 	if scanner.closed {
 		return nil, errors.New("local scanner is closed")
 	}
+	scanner.recycleAgedScheduleSessionLocked(ctx)
 	reused := scanner.scheduleSession != nil
 	if scanner.scheduleSession == nil {
 		session, err := scanner.executor.OpenScheduleSession(scanner.scheduleContext, task)
@@ -157,14 +186,15 @@ func (scanner *LocalScanner) captureSchedules(
 			return nil, err
 		}
 		scanner.scheduleSession = session
+		scanner.scheduleOpened = time.Now()
 	}
 	var (
 		captures []*observationpb.Capture
 		err      error
 	)
 	switch {
-	case len(weekdays) > 0 && shard != nil:
-		captures, err = scanner.scheduleSession.CaptureWeekdayShard(ctx, task, weekdays, *shard)
+	case cycle != nil:
+		captures, err = scanner.scheduleSession.CaptureWeekdayCycle(ctx, task, weekdays, *cycle)
 	case len(weekdays) > 0:
 		captures, err = scanner.scheduleSession.CaptureWeekdays(ctx, task, weekdays)
 	default:
@@ -181,7 +211,7 @@ func (scanner *LocalScanner) captureSchedules(
 			"operation", "capture_theater_schedule",
 			"outcome", outcome,
 			"browser_reused", reused,
-			"date_sharded", shard != nil,
+			"full_date_cycle", cycle != nil,
 			"duration_ms", time.Since(startedAt).Milliseconds(),
 		)
 	}
@@ -190,6 +220,21 @@ func (scanner *LocalScanner) captureSchedules(
 		scanner.scheduleSession = nil
 	}
 	return captures, err
+}
+
+// Caller holds scheduleMu.
+func (scanner *LocalScanner) recycleAgedScheduleSessionLocked(ctx context.Context) {
+	if scanner.scheduleSession == nil || time.Since(scanner.scheduleOpened) < scheduleSessionMaxAge {
+		return
+	}
+	scanner.scheduleSession.Close()
+	scanner.scheduleSession = nil
+	if scanner.logger != nil {
+		scanner.logger.InfoContext(ctx, "Probe schedule browser recycled",
+			"event", "scanner.schedule.session.recycled", "scenario", "schedule_collection",
+			"operation", "recycle_schedule_browser", "outcome", "succeeded",
+			"max_age_ms", scheduleSessionMaxAge.Milliseconds())
+	}
 }
 
 func (scanner *LocalScanner) CaptureSeatMap(
