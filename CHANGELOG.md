@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.0](https://github.com/cineko-org/probe/compare/v2.8.3...v2.9.0) (2026-12-20)
+
+
+### Features
+
+* port scanner changes from the client's vendored probe ([#49](https://github.com/cineko-org/probe/issues/49)) ([73cf3e9](https://github.com/cineko-org/probe/commit/73cf3e9b7bf5f0e280a690dfc8d7e246e5476f7c))
+
 ## [2.8.3](https://github.com/cineko-org/probe/compare/v2.8.2...v2.8.3) (2026-08-31)
 
 
