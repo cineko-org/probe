@@ -33,8 +33,16 @@ type LocalScanner struct {
 	cancelSchedule  context.CancelFunc
 	scheduleMu      sync.Mutex
 	scheduleSession *ScheduleSession
-	closed          bool
+	// scheduleOpened is when scheduleSession was opened.
+	scheduleOpened time.Time
+	closed         bool
 }
+
+// scheduleSessionMaxAge bounds how long one schedule browser serves. Its
+// booking page stays open for every in-page schedule request, and its
+// renderer and Playwright driver grow with them by about 20 MB a minute at a
+// 30-second cycle, so a fresh browser replaces it before memory runs out.
+const scheduleSessionMaxAge = 20 * time.Minute
 
 // ErrProviderThrottled lets the embedding Client suppress duplicate operation
 // failures after the browser-level rate-limit event has already recorded the
@@ -170,6 +178,7 @@ func (scanner *LocalScanner) captureSchedules(
 	if scanner.closed {
 		return nil, errors.New("local scanner is closed")
 	}
+	scanner.recycleAgedScheduleSessionLocked(ctx)
 	reused := scanner.scheduleSession != nil
 	if scanner.scheduleSession == nil {
 		session, err := scanner.executor.OpenScheduleSession(scanner.scheduleContext, task)
@@ -177,6 +186,7 @@ func (scanner *LocalScanner) captureSchedules(
 			return nil, err
 		}
 		scanner.scheduleSession = session
+		scanner.scheduleOpened = time.Now()
 	}
 	var (
 		captures []*observationpb.Capture
@@ -210,6 +220,21 @@ func (scanner *LocalScanner) captureSchedules(
 		scanner.scheduleSession = nil
 	}
 	return captures, err
+}
+
+// Caller holds scheduleMu.
+func (scanner *LocalScanner) recycleAgedScheduleSessionLocked(ctx context.Context) {
+	if scanner.scheduleSession == nil || time.Since(scanner.scheduleOpened) < scheduleSessionMaxAge {
+		return
+	}
+	scanner.scheduleSession.Close()
+	scanner.scheduleSession = nil
+	if scanner.logger != nil {
+		scanner.logger.InfoContext(ctx, "Probe schedule browser recycled",
+			"event", "scanner.schedule.session.recycled", "scenario", "schedule_collection",
+			"operation", "recycle_schedule_browser", "outcome", "succeeded",
+			"max_age_ms", scheduleSessionMaxAge.Milliseconds())
+	}
 }
 
 func (scanner *LocalScanner) CaptureSeatMap(
