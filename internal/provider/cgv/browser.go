@@ -113,6 +113,7 @@ type Adapter struct {
 	mu                     sync.Mutex
 	selectedRegion         string
 	selectedTheater        string
+	selectedTheaterAt      time.Time
 	blockedRequests        atomic.Uint64
 	continuedRequests      atomic.Uint64
 	blockResources         bool

@@ -455,7 +455,7 @@ func TestScheduleResponseReadyAcceptsEmptyResponseForTargetURL(t *testing.T) {
 
 func TestScheduleTheaterSelectionReusesCurrentPage(t *testing.T) {
 	t.Parallel()
-	adapter := &Adapter{ctx: context.Background(), selectedRegion: "서울", selectedTheater: "용산아이파크몰"}
+	adapter := &Adapter{ctx: context.Background(), selectedRegion: "서울", selectedTheater: "용산아이파크몰", selectedTheaterAt: time.Now()}
 	if err := adapter.selectCinemaTheater("서울", "용산아이파크몰"); err != nil {
 		t.Fatalf("current theater selection was not reused: %v", err)
 	}
