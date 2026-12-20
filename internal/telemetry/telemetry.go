@@ -11,8 +11,8 @@ import (
 	"unicode"
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp"
-	"go.opentelemetry.io/otel/log/global"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
@@ -43,7 +43,7 @@ func New(ctx context.Context, serviceName string, output io.Writer) (Setup, erro
 		sdklog.WithProcessor(sdklog.NewBatchProcessor(exporter)),
 		sdklog.WithResource(res),
 	)
-	global.SetLoggerProvider(provider)
+	otel.SetLoggerProvider(provider)
 	otlp := otelslog.NewHandler(serviceName, otelslog.WithLoggerProvider(provider))
 	return Setup{Logger: slog.New(newCanonicalHandler(newFanoutHandler(stdout, otlp))), Shutdown: provider.Shutdown}, nil
 }
