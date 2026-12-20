@@ -494,8 +494,21 @@ func (adapter *Adapter) logReusedCinemaTheater(theaterName string) {
 	)
 }
 
+// regionButtonWait bounds the wait for the region list, which the booking
+// page renders after its script loads: a freshly opened page may not show
+// it yet.
+const (
+	regionButtonWait     = 5 * time.Second
+	regionButtonInterval = 250 * time.Millisecond
+)
+
 func (adapter *Adapter) selectCinemaRegion(region string) error {
 	clicked, err := adapter.clickButtonPrefix(region + "(")
+	for deadline := time.Now().Add(regionButtonWait); err == nil && !clicked && time.Now().Before(deadline); {
+		if err = adapter.wait(regionButtonInterval); err == nil {
+			clicked, err = adapter.clickButtonPrefix(region + "(")
+		}
+	}
 	if err != nil {
 		return err
 	}
