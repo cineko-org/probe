@@ -231,32 +231,48 @@ func testScheduleInventoryBrowserRequestBudget(t *testing.T, movieNo string) {
 		t.Fatalf("empty inventory triggered extra requests: %d", count)
 	}
 	// Stop inside details too: a successful first date must be delivered
-	// before the second date's 429, and no remaining dates may be requested.
-	mu.Lock()
-	status = 200
-	body = `{"statusCode":0,"data":[{"scnYmd":"20260911"},{"scnYmd":"20260912"},{"scnYmd":"20260913"}]}`
-	requests = nil
-	mu.Unlock()
-	throttleCycle := cycle
-	published := 0
-	throttleCycle.Publish = func(capture ScheduleCapture) error {
-		published++
+	// before the second date's refusal, and no remaining dates may be
+	// requested. The 429 comes last because it closes the local gate.
+	for _, refusal := range []struct {
+		status int
+		want   error
+	}{{403, ErrProviderAccessBlocked}, {429, ErrProviderThrottled}} {
 		mu.Lock()
-		detailStatus = 429
+		status, detailStatus = 200, 200
+		body = `{"statusCode":0,"data":[{"scnYmd":"20260911"},{"scnYmd":"20260912"},{"scnYmd":"20260913"}]}`
+		requests = nil
 		mu.Unlock()
-		return nil
-	}
-	if err := adapter.CaptureScheduleWeekdayCycle(t.Context(), theater, weekdays, throttleCycle); !errors.Is(err, ErrProviderThrottled) {
-		t.Fatal("detail 429 did not stop cycle", err)
+		refusedCycle := cycle
+		published := 0
+		refusedCycle.Publish = func(ScheduleCapture) error {
+			published++
+			mu.Lock()
+			detailStatus = refusal.status
+			mu.Unlock()
+			return nil
+		}
+		if err := adapter.CaptureScheduleWeekdayCycle(t.Context(), theater, weekdays, refusedCycle); !errors.Is(err, refusal.want) {
+			t.Fatalf("detail %d did not stop cycle: %v", refusal.status, err)
+		}
+		mu.Lock()
+		count = len(requests)
+		mu.Unlock()
+		if published != 1 || count != 3 {
+			t.Fatalf("detail %d: %d published, %d requests", refusal.status, published, count)
+		}
+		// The refused answer is recorded beside the scan. A session ends
+		// there; this one goes on, so its record must not reach the next.
+		for deadline := time.Now().Add(5 * time.Second); refusal.status == 403 && time.Now().Before(deadline); {
+			if len(adapter.takeProviderResponses(scheduleResponsePath)) > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	mu.Lock()
-	count = len(requests)
 	status = 429
 	requests = nil
 	mu.Unlock()
-	if published != 1 || count != 3 {
-		t.Fatalf("detail throttle: %d published, %d requests", published, count)
-	}
 	if err := adapter.CaptureScheduleWeekdayCycle(t.Context(), theater, weekdays, cycle); !errors.Is(err, ErrProviderThrottled) {
 		t.Fatalf("429: %v", err)
 	}

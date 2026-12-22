@@ -241,7 +241,7 @@ func (adapter *Adapter) captureSelectedSchedules(
 		}
 		capture.TargetDate = canonicalDate
 		if err := adapter.requestScheduleDateFromPage(canonicalDate, theater.SourceKey); err != nil {
-			if errors.Is(err, ErrProviderThrottled) {
+			if providerRefusedRequests(err) {
 				return result, err
 			}
 			capture.Error = err.Error()
@@ -251,7 +251,7 @@ func (adapter *Adapter) captureSelectedSchedules(
 		}
 		entries, err := adapter.extractSchedules(canonicalDate, theater)
 		if err != nil {
-			if errors.Is(err, ErrProviderThrottled) {
+			if providerRefusedRequests(err) {
 				return result, err
 			}
 			capture.Error = err.Error()
@@ -280,6 +280,12 @@ func (adapter *Adapter) captureSelectedSchedules(
 		result = append(result, capture)
 	}
 	return result, nil
+}
+
+// providerRefusedRequests reports whether CGV turned the browser away, which
+// no other date would change: the remaining ones are not requested.
+func providerRefusedRequests(err error) bool {
+	return errors.Is(err, ErrProviderThrottled) || errors.Is(err, ErrProviderAccessBlocked)
 }
 
 // requestScheduleDateFromPage asks only for the schedule payload Cineko
