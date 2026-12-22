@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.1](https://github.com/cineko-org/probe/compare/v2.9.0...v2.9.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* stop a schedule scan when CGV refuses the browser ([#51](https://github.com/cineko-org/probe/issues/51)) ([d5ff50e](https://github.com/cineko-org/probe/commit/d5ff50ef7582a1e1536ddc466a1daa42e3acbebb))
+
 ## [2.9.0](https://github.com/cineko-org/probe/compare/v2.8.3...v2.9.0) (2026-12-20)
 
 
