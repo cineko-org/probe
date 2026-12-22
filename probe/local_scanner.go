@@ -49,6 +49,10 @@ const scheduleSessionMaxAge = 20 * time.Minute
 // full response and retry deadline.
 var ErrProviderThrottled = cgv.ErrProviderThrottled
 
+// ErrProviderAccessBlocked reports that CGV refused the scanner's browser. The
+// scan stops there, and its browser session is closed.
+var ErrProviderAccessBlocked = cgv.ErrProviderAccessBlocked
+
 type LocalScannerConfig struct {
 	EgressConfigPath string
 	DataDir          string
