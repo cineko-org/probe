@@ -5,7 +5,7 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/cineko-org/contracts/v3 v3.7.0
+	github.com/cineko-org/contracts/v3 v3.8.0
 	github.com/mxschmitt/playwright-go v0.6201.1
 	go.opentelemetry.io/contrib/bridges/otelslog v0.21.1
 	go.opentelemetry.io/otel v1.48.0
